@@ -1,0 +1,20 @@
+# Virtualenv — recreate it locally with `python3 -m venv .venv`
+.venv/
+venv/
+env/
+
+# Python bytecode
+__pycache__/
+*.pyc
+*.pyo
+
+# Personal financial data and private notes — never commit these
+statements/
+categories.json
+notes_for_me.txt
+
+# Generated output
+charts/
+
+# macOS
+.DS_Store
