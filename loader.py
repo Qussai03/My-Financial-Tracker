@@ -117,19 +117,30 @@ def _load_one(path: Path) -> pd.DataFrame:
 
 
 def _rename_to_standard(path: Path, frame: pd.DataFrame) -> Path:
-    """Rename a CSV in place to the standard "<Account>_<first>_<last>.csv".
+    """Rename a CSV in place to the standard "<Account>_<Monday>_<Sunday>.csv".
 
     Bank downloads arrive with unhelpful names (ChaseNNNN_Activity_20260705.CSV,
     DFS-Search-20260718.csv); this gives every file a uniform, self-describing
-    name — institution plus the date range it actually covers — so the user
-    never renames anything by hand. No-op when the file is already named right
-    or has no parseable rows; name collisions get a numeric suffix.
+    name — institution plus the period it covers — so the user never renames
+    anything by hand.
+
+    The dates are the **ISO week boundaries** containing the file's first and
+    last transaction, not those transactions' own dates: downloads are made a
+    whole week at a time, so a file whose rows happen to run Mon–Thu still
+    covers that entire Mon–Sun week. Naming it by the transaction dates
+    understated the coverage and made it look like days were missing. A file
+    spanning several weeks gets the outer Monday and Sunday.
+
+    No-op when the file is already named right or has no parseable rows; name
+    collisions get a numeric suffix.
     """
     if frame.empty:
         return path
     account = frame["account"].iloc[0]
-    start, end = frame["date"].min().date(), frame["date"].max().date()
-    standard = f"{account}_{start}_{end}"
+    first, last = frame["date"].min().normalize(), frame["date"].max().normalize()
+    week_start = first - pd.Timedelta(days=first.dayofweek)          # back to Monday
+    week_end = last + pd.Timedelta(days=6 - last.dayofweek)          # forward to Sunday
+    standard = f"{account}_{week_start.date()}_{week_end.date()}"
     target = path.with_name(f"{standard}.csv")
     n = 1
     while True:

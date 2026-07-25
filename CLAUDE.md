@@ -46,10 +46,16 @@ its slice's *own* covered date range.
 Every run prints a **summary** — spent / income / net for the week, month, *and* year
 containing the anchor, on the **accrual model** (`main._flows`): spending counts at swipe
 time on any account, credit-card payments are ignored as internal transfers, income is
-checking inflows only. It's followed by a **next-upload hint**: the next ISO week to
-complete, or — when the data trails the current week — a one-line catch-up hint with the
-download-from date, escalating units with the gap (≤4 weeks by week, ≤12 months by month,
-then by year) so it never floods the terminal. That comparison against "today" is the **only
+checking inflows only. It's followed by a **next-upload hint**
+(`main._print_next_uploads`), reported strictly in whole Monday–Sunday weeks with both
+endpoints printed, since downloads are made a week at a time. Two rules keep the count
+honest — both were bugs once, don't reintroduce them: the week containing the newest
+transaction is **already downloaded** (starting from the day *after* it lands back inside
+that same week whenever it isn't a Sunday, billing a week already in hand as missing), and
+the **current in-progress week is never counted** as missing since it can't be completed
+yet — it's mentioned on its own line. The backlog is what's left between those two,
+escalating units with the gap (≤6 weeks listed individually, ≤12 months by month, then by
+year) so it never floods the terminal. That comparison against "today" is the **only
 place the app reads the system clock**; all charting/accounting stays data-anchored.
 `--period all` (the default) then renders chart sets for all three periods with one line
 per slice;
@@ -62,8 +68,12 @@ a single `--period` prints full category/source breakdowns instead.
   per-file occurrence index (so overlapping downloads collapse, but two genuinely identical
   same-day purchases in one file both survive — needed for Discover, which has no Balance
   column). It also **renames each CSV in place** to the standard
-  `<Account>_<first-date>_<last-date>.csv` (`_rename_to_standard`; idempotent, collisions
-  get a numeric suffix) so raw bank downloads never need manual renaming.
+  `<Account>_<Monday>_<Sunday>.csv` (`_rename_to_standard`; idempotent, collisions
+  get a numeric suffix) so raw bank downloads never need manual renaming. Those dates are
+  the **ISO week boundaries containing** the first and last transaction, not the
+  transactions' own dates: downloads are made a whole week at a time, so a file whose rows
+  run Mon–Thu still covers that entire Mon–Sun week. Naming it by transaction dates
+  understated coverage and made weeks look partially missing.
   `_detect_format()` identifies the institution per file from its header signature
   ("Posting Date" ⇒ Chase, "Trans. Date" ⇒ Discover), **normalizes the sign convention**
   (Discover's positive-=-purchase amounts are negated at ingestion so negative = money out

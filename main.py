@@ -199,45 +199,74 @@ def _print_summary(df: pd.DataFrame, anchor: pd.Timestamp) -> None:
         )
 
 
-def _print_next_uploads(df: pd.DataFrame) -> None:
-    """Tell the user which week(s) their next CSV downloads should cover.
+def _week_line(start: pd.Timestamp) -> str:
+    """One labeled Monday→Sunday week, formatted for the download hint."""
+    s, e, label = _period_bounds(start, "week")
+    return f"  {label:<16}  Mon {s.date()}  →  Sun {e.date()}"
 
-    The first week needing data is the ISO week containing the day after the
-    newest transaction. This is the one place the app reads the system clock:
-    comparing that week against the week containing *today* to report how many
-    weeks are missing in total — the charts and all accounting stay purely
-    data-driven. Overlapping downloads are safe — duplicates are removed.
+
+def _print_next_uploads(df: pd.DataFrame) -> None:
+    """Tell the user which whole ISO weeks their next CSV downloads should cover.
+
+    Downloads are made a week at a time, so everything here is counted and
+    printed in whole Monday–Sunday weeks, with both endpoints spelled out — the
+    ranges are meant to be copied straight into the bank's date picker.
+
+    Two rules keep the count honest, and both were bugs before:
+
+    * The week containing the newest transaction is **already downloaded**. The
+      old code started from the day *after* that transaction, which lands back
+      inside the same week whenever it wasn't a Sunday — so a week already in
+      hand got billed as missing.
+    * The **current** week is never counted as missing: it hasn't finished, so
+      there is no complete week to download yet. It's mentioned separately.
+
+    What's left between those two is the real backlog. This is the one place the
+    app reads the system clock; charts and accounting stay purely data-driven.
+    Overlapping downloads are always safe — duplicates are removed on load.
     """
-    day_after = df["date"].max() + pd.Timedelta(days=1)
     today = pd.Timestamp.today().normalize()
-    first_start, first_end, first_label = _period_bounds(day_after, "week")
-    today_start, today_end, today_label = _period_bounds(today, "week")
-    if first_start >= today_start:
-        print(
-            f"\nNext week to complete: {first_label} "
-            f"({first_start.date()} – {first_end.date()})"
-        )
+    current_start, current_end, current_label = _period_bounds(today, "week")
+    covered_start, _, _ = _period_bounds(df["date"].max(), "week")
+    first_start = covered_start + pd.Timedelta(days=7)  # first week not yet downloaded
+
+    # Nothing complete is outstanding — the only week left is the live one.
+    if first_start >= current_start:
+        print(f"\nUp to date. Next download — {current_label}:")
+        print(_week_line(current_start))
+        print(f"  Still in progress; download it once Sunday {current_end.date()} has passed.")
         return
 
-    # Long gaps escalate to coarser units so the hint stays one readable line:
-    # up to 4 weeks by week, up to a year by month, beyond that by year.
-    n_weeks = (today_start - first_start).days // 7 + 1
-    if n_weeks <= 4:
-        gap = (
-            f"{n_weeks} weeks missing data — {first_label} through {today_label} "
-            f"({first_start.date()} – {today_end.date()})"
-        )
+    n_weeks = (current_start - first_start).days // 7
+    last_end = current_start - pd.Timedelta(days=1)  # Sunday before the current week
+
+    plural = "week" if n_weeks == 1 else "weeks"
+    print(f"\nCatch-up needed: {n_weeks} complete {plural} with no data.")
+
+    # Few enough to name individually; long gaps escalate to coarser units so
+    # the hint never floods the terminal.
+    if n_weeks <= 6:
+        for i in range(n_weeks):
+            print(_week_line(first_start + pd.Timedelta(days=7 * i)))
     else:
-        m_start, _, m_first_label = _period_bounds(day_after, "month")
-        t_start, _, m_today_label = _period_bounds(today, "month")
-        n_months = (t_start.year - m_start.year) * 12 + (t_start.month - m_start.month) + 1
+        m_start, _, m_first_label = _period_bounds(first_start, "month")
+        m_last, _, m_last_label = _period_bounds(last_end, "month")
+        n_months = (m_last.year - m_start.year) * 12 + (m_last.month - m_start.month) + 1
         if n_months <= 12:
-            gap = f"~{n_months} months missing data — {m_first_label} through {m_today_label}"
+            print(f"  spanning ~{n_months} months — {m_first_label} through {m_last_label}")
         else:
-            n_years = t_start.year - m_start.year + 1
-            gap = f"data gap spans {n_years} years — {m_start.year} through {t_start.year}"
+            print(
+                f"  spanning {m_last.year - m_start.year + 1} years — "
+                f"{m_start.year} through {m_last.year}"
+            )
+
     print(
-        f"\nCatch-up needed: {gap}. Download {day_after.date()} onward to cover it all."
+        f"\n  Download this exact range:  {first_start.date()}  →  {last_end.date()}"
+        f"   (Monday through Sunday, {n_weeks} whole {plural})"
+    )
+    print(
+        f"  Not yet: {current_label} ({current_start.date()} – {current_end.date()}) "
+        f"is still in progress."
     )
 
 

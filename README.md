@@ -92,7 +92,18 @@ statements/
   date range → format **CSV** (spreadsheet).
 
 You don't need to rename anything. On the first run the tool renames each file in place to
-a uniform `<Account>_<first-date>_<last-date>.csv`, so the folder stays readable.
+a uniform `<Account>_<Monday>_<Sunday>.csv`, so the folder stays readable:
+
+```
+Chase1234_Activity_20260705.CSV  →  Chase_2026-06-29_2026-07-05.csv
+DFS-Search-20260718.csv          →  Discover_2026-07-06_2026-07-12.csv
+```
+
+Those dates are the **full week** the file covers — always a Monday through a Sunday — not
+the dates of its first and last transaction. If you download Mon–Sun but the week's last
+purchase happened on Thursday, the file is still named through Sunday, because that whole
+week is downloaded. This way the filenames line up exactly with the week ranges the summary
+asks you for, and a glance at the folder tells you which weeks you have.
 
 You also don't need to be careful about date ranges. If two downloads overlap, the
 duplicated transactions are detected and dropped automatically — so when in doubt, download
@@ -129,7 +140,11 @@ Summary (as of 2026-07-11):
   July 2026        Jul 01 – Jul 31, 2026   spent $ x,xxx.xx   income $ x,xxx.xx   net +$xxx.xx
   2026             Jan 01 – Dec 31, 2026   spent $xx,xxx.xx   income $xx,xxx.xx   net +$x,xxx.xx
 
-Next week to complete: Week 29, 2026 (2026-07-13 – 2026-07-19)
+Catch-up needed: 1 complete week with no data.
+  Week 29, 2026     Mon 2026-07-13  →  Sun 2026-07-19
+
+  Download this exact range:  2026-07-13  →  2026-07-19   (Monday through Sunday, 1 whole week)
+  Not yet: Week 30, 2026 (2026-07-20 – 2026-07-26) is still in progress.
 
 --- Charts: Week 28, 2026 (2026-07-06 – 2026-07-12) ---
   Chase: spending -> charts/chase/spending_week.png; income -> charts/chase/income_week.png
@@ -174,14 +189,22 @@ A few things worth knowing about the options:
 
 ## 7. Weekly routine
 
-1. Download the last week or two from Chase and Discover.
-2. Drop the files into `statements/` (overlaps are fine).
-3. `./.venv/bin/python main.py`
-4. Answer any new-merchant prompts, read the summary, look at `charts/total/`.
+1. Run `./.venv/bin/python main.py` and read the **download range** it prints at the end.
+2. Download exactly that range from Chase and Discover.
+3. Drop the files into `statements/` (overlaps are fine).
+4. Run `./.venv/bin/python main.py` again.
+5. Answer any new-merchant prompts, read the summary, look at `charts/total/`.
 
-The line at the end of the summary tells you exactly which dates to grab next time. If you
-skip a few weeks it will say so and give you a single "download from this date" catch-up
-date.
+The end of the summary always tells you precisely which dates to grab next, given as whole
+**Monday-to-Sunday weeks** with both endpoints spelled out — paste them straight into the
+bank's date picker. It counts only *complete* weeks that you're actually missing: the week
+your newest transaction falls in is already downloaded, and the week currently in progress
+can't be downloaded yet, so neither is counted. Both are called out separately rather than
+padding the number.
+
+When you're caught up it says so and names the in-progress week to grab once Sunday passes.
+If you skip several weeks it lists each missing week individually (up to six, then it
+summarizes by month or year) plus one combined range covering the lot.
 
 ## 8. How the numbers are counted
 
