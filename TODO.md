@@ -6,10 +6,20 @@ Roughly in dependency order.
 
 ## Up next
 
-- [ ] **`git init` the repo** — not a git repository yet. `.gitignore` is already
-      prepared (`statements/`, `categories.json`, chart PNGs, `.venv/`).
+- [ ] **Amex credit-card support** — new card; add header detection + sign flip in
+      `loader._detect_format()`. Verify against a real Amex CSV export.
+- [ ] **Local browser GUI (Streamlit)** — upload CSVs, tag new merchants with buttons,
+      interactive charts and summary. Runs on localhost; nothing leaves the machine.
+- [ ] **Usable by other people** — each person runs it on their own machine with their
+      own data; remove owner-specific assumptions, first-run setup, editable categories.
 
 ## Done (already works)
+
+- [x] **Generalizing merchant matching**: `normalize()` strips phone numbers / txn ids /
+      ACH trailers; saved keys match by whole-word prefix (`IKEA` covers every IKEA
+      variant); new merchants get a one-keypress "looks like X" suggestion that saves the
+      shared prefix. Tag store migrated 100 → 79 keys with no category changes.
+- [x] **Git repo** on GitHub (code only; statements, tags, charts are gitignored).
 
 - [x] **Standardized CSV filenames**: the loader renames every download in place to
       `<Account>_<first-date>_<last-date>.csv` (idempotent; collisions get `_1`, `_2`, …),

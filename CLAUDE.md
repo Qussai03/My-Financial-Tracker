@@ -80,10 +80,18 @@ a single `--period` prints full category/source breakdowns instead.
   holds everywhere downstream), and sets `is_card` (True for credit-card accounts). Column
   detection is alias-based/case-insensitive.
 - **`categorizer.py`** — owns `normalize()` and the `CATEGORIES` list. `normalize()` reduces a
-  raw bank description to a stable **merchant key** (strips dates, store numbers, txn ids,
-  processor prefixes, state codes). `categorize()` looks each key up in `categories.json`,
-  applies known tags silently, and **prompts interactively** for any unseen key — saving each
-  answer to `categories.json` immediately.
+  raw bank description to a merchant key (strips dates, phone numbers, store numbers, txn ids,
+  ACH `PPD/WEB ID` trailers, processor prefixes, state codes, apostrophes). Keys may still carry
+  trailing city words — that's fine, because saved keys in `categories.json` match by
+  **whole-word prefix** (`resolve()`, longest wins): a saved `IKEA` covers `IKEA SEATLE REST
+  RENTON` and `AMAZON` covers `AMAZON.COM`, while `COSTCO GAS`/`COSTCO WHSE` stay distinct.
+  Saved keys are therefore short canonical brand names, not raw normalized strings.
+  `categorize()` applies covered tags silently and **prompts interactively** for any uncovered
+  key, saving each answer immediately. When a saved key shares a ≥4-char word prefix with the
+  new one, the prompt shows a "looks like X" suggestion; pressing Enter saves the *shared
+  prefix* as the key and `prune()`s now-redundant longer keys, so the store self-generalizes.
+  No suggestion is offered when the saved keys under that prefix disagree on category
+  (Costco: gas vs groceries) — accepting would wrongly generalize one to the whole brand.
 - **`chart.py`** — renders both donut pies via a shared `_render_donut()`. The **spending
   pie** (`build_pie`) sums outflows per category across all accounts and draws every
   category in `PIE_CATEGORIES` — `"other"` included (grey), only `"credit card payment"`
@@ -102,8 +110,9 @@ a single `--period` prints full category/source breakdowns instead.
   `index_col=False` (set in `loader._load_one`), pandas silently treats the first column as
   the index and shifts every column left. The resulting `ParserWarning` is expected and
   suppressed.
-- **Never guess:** categorization only ever applies tags the user explicitly gave. Any new
-  merchant blocks on an interactive prompt. Preserve this — do not auto-assign categories.
+- **Never guess:** categorization only ever applies tags the user explicitly gave (exactly or via
+  a saved prefix the user approved). Any uncovered merchant blocks on an interactive prompt; a
+  suggestion is only a default the user must accept. Preserve this — do not auto-assign categories.
   Discover exports ship their own `Category` column; it is deliberately ignored (user
   decision), not an untapped feature.
 - **Accrual model** (user's explicit choice): spending counts the moment it happens on
