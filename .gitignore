@@ -13,6 +13,9 @@ statements/
 categories.json
 notes_for_me.txt
 
+# Your colour theme choice
+settings.json
+
 # Generated output
 charts/
 

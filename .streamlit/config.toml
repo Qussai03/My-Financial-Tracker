@@ -1,0 +1,13 @@
+# Fonts and sizes of the browser app. Its colours are in themes.py.
+
+[client]
+toolbarMode = "viewer"  # hides the Deploy button
+
+[theme]
+font = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+headingFont = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+baseRadius = "10px"
+headingFontSizes = ["2rem", "1.4rem", "1.05rem"]
+headingFontWeights = [650, 600, 600]
+metricValueFontSize = "1.9rem"
+metricValueFontWeight = 600

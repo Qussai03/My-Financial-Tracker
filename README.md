@@ -127,12 +127,16 @@ Two front ends, same pipeline and same numbers. Pick whichever you prefer.
 ```
 
 Your browser opens on `http://localhost:8501` with the whole thing on one page: a drop zone
-for new CSVs in the sidebar, the week/month/year summary as tiles, both charts, and a panel
-for tagging new merchants with a click. Stop it with `Ctrl+C` in the terminal.
+for new CSVs in the sidebar, the week/month/year summary as tiles, both charts, your
+transactions and saved tags in their own tabs, and a panel for tagging new merchants with a click. Stop it with `Ctrl+C` in the terminal.
 
-The charts are live, not pictures — hover any slice for its exact dollars and share, and
-switch a chart to **Ranked bars** when the small categories are too thin to read as a donut.
-There's a button to save the PNG versions if you want one to keep or share.
+The charts are live, not pictures: hover any slice for its exact dollars and share, or switch
+to **Ranked bars** to see every amount at once. **Save as images** writes PNG versions if you
+want one to keep or share. To show only the bars, set `SHOW_DONUT = False` near the top of
+`app.py`.
+
+Pick a **Colour theme** in the sidebar; the app remembers it next time. Light or dark
+follows your computer.
 
 The page is served by your own computer. It is not on the internet, and no one else can
 reach it.
@@ -294,6 +298,7 @@ main.py          # terminal front end: flags, printed summary, period/flow helpe
 loader.py        # reads and merges the CSVs, de-dupes, normalizes the amount signs
 categorizer.py   # merchant-name normalization, the category list, tagging
 chart.py         # draws the two donut charts
+themes.py        # the browser app's colour themes, and remembering your pick
 requirements.txt # pandas + matplotlib + streamlit
 TODO.md          # roadmap
 ```

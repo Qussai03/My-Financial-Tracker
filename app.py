@@ -17,6 +17,7 @@ always agree with the terminal's.
 
 from __future__ import annotations
 
+import html
 import tempfile
 from pathlib import Path
 
@@ -28,12 +29,40 @@ import categorizer as cat
 import chart
 import loader
 import main as cli
+import themes
 
 STATEMENTS_DIR = "statements"
 CHARTS_DIR = Path("charts")
 PERIOD_LABELS = {"week": "Week", "month": "Month", "year": "Year"}
 
+# True shows each chart as a donut with a "Ranked bars" tab beside it; False
+# shows the bars alone.
+SHOW_DONUT = True
+
 st.set_page_config(page_title="Financial Tracker", page_icon="💸", layout="wide")
+
+# Colours live in themes.py, fonts in .streamlit/config.toml. This covers the rest:
+# a readable page width, and how the cards look and stack.
+_STYLE = """
+<style>
+[data-testid="stMainBlockContainer"] {
+    max-width: 1720px;  /* only very large monitors reach this */
+    padding: 3.5rem clamp(1rem, 2.5vw, 2.5rem) 3rem;
+}
+[class*="st-key-card_"] {
+    background: %(card)s;
+    border-radius: 14px;
+    padding: 1.1rem 1.25rem;
+}
+/* Streamlit writes these in white, which is unreadable on the pale dark-mode accents. */
+[data-testid="stBaseButton-primary"]:not(:disabled) { color: %(card)s; }
+/* Columns move to a new row before they get too narrow for what's in them. */
+.st-key-header [data-testid="stColumn"],
+.st-key-totals [data-testid="stColumn"] { min-width: min(225px, 100%%); }
+[data-testid="stColumn"]:has(.st-key-card_spending),
+[data-testid="stColumn"]:has(.st-key-card_income) { min-width: min(340px, 100%%); }
+</style>
+"""
 
 
 # --- Data loading ---------------------------------------------------------
@@ -135,42 +164,45 @@ def _tagging_panel(df: pd.DataFrame, mapping: dict[str, str]) -> bool:
     if not pending:
         return False
 
-    st.subheader(f"{len(pending)} new merchant{'s' if len(pending) != 1 else ''} to categorize")
+    st.title(f"{len(pending)} new merchant{'s' if len(pending) != 1 else ''} to categorize")
     st.caption(
-        "Charts stay hidden until these are tagged — untagged spending would be "
-        "missing from the pie but still counted as spent. Pick categories, then "
-        "Save all. Anything left blank stays on the list."
+        "Pick a category for each, then Save all. Anything left blank stays on the "
+        "list. Your charts appear once every merchant has a category."
     )
     _save_all_button(pending, mapping, "top")
     for entry in pending:
         key, example, count = entry["key"], entry["example"], entry["count"]
         suggestion = entry["suggestion"]
-        with st.container(border=True):
-            st.markdown(f"**{key}** · {count} transaction{'s' if count != 1 else ''}")
-            st.caption(f"e.g. {example}")
+        with st.container(border=True, key=f"card_{key}"):
+            name_col, choice_col, button_col = st.columns(
+                [5, 3, 1], vertical_alignment="center"
+            )
+            name_col.markdown(f"**{key}** · {count} transaction{'s' if count != 1 else ''}")
+            name_col.caption(f"e.g. {example}")
+            choice = choice_col.selectbox(
+                "Category",
+                cat.CATEGORIES,
+                index=None,  # blank, so a default is never saved as if it were a choice
+                placeholder="Choose a category",
+                format_func=str.capitalize,
+                key=f"cat_{key}",
+                label_visibility="collapsed",
+            )
+            if button_col.button(
+                "Tag", key=f"tag_{key}", disabled=choice is None, width="stretch"
+            ):
+                _commit_tag(cat.apply_tag(mapping, key, choice))
             if suggestion:
                 prefix, same_as = suggestion["prefix"], suggestion["saved_key"]
                 if st.button(
                     f"Same merchant as {same_as} → {suggestion['category']}",
                     key=f"merge_{key}",
-                    type="primary",
                     help=f'Tags it {suggestion["category"]} and remembers "{prefix}" '
                     f"so every {prefix}… merchant matches from now on.",
                 ):
                     _commit_tag(
                         cat.apply_tag(mapping, key, suggestion["category"], merge_prefix=prefix)
                     )
-            left, right = st.columns([3, 1])
-            choice = left.selectbox(
-                "Category",
-                cat.CATEGORIES,
-                index=None,  # blank, so a default is never saved as if it were a choice
-                placeholder="Choose a category",
-                key=f"cat_{key}",
-                label_visibility="collapsed",
-            )
-            if right.button("Tag", key=f"tag_{key}", disabled=choice is None):
-                _commit_tag(cat.apply_tag(mapping, key, choice))
     _save_all_button(pending, mapping, "bottom")
     return True
 
@@ -185,6 +217,7 @@ def _save_all_button(pending: list[dict], mapping: dict[str, str], where: str) -
     if st.button(
         f"Save all ({len(chosen)} of {len(pending)} chosen)",
         key=f"save_all_{where}",
+        type="primary",
         disabled=not chosen,
     ):
         for key, choice in chosen.items():
@@ -200,36 +233,60 @@ def _commit_tag(mapping: dict[str, str]) -> None:
 
 def _tag_editor(mapping: dict[str, str]) -> None:
     """Let the user fix or delete saved tags — the GUI's answer to ``--retag``."""
-    with st.expander(f"Saved tags ({len(mapping)} merchants)"):
-        st.caption(
-            "A tag applies to every merchant starting with its key, so `IKEA` covers "
-            "`IKEA SEATLE REST RENTON`. Shorten a key to cover more; delete a row to "
-            "be asked about that merchant again."
+    st.caption(
+        f"{len(mapping)} merchants. A tag applies to every merchant starting with its key, so `IKEA` covers "
+        "`IKEA SEATLE REST RENTON`. Shorten a key to cover more; delete a row to "
+        "be asked about that merchant again."
+    )
+    table = pd.DataFrame(
+        {"merchant": list(mapping), "category": list(mapping.values())}
+    ).sort_values("merchant", ignore_index=True)
+    edited = st.data_editor(
+        table,
+        num_rows="dynamic",
+        width="stretch",
+        key="tag_table",
+        column_config={
+            "merchant": st.column_config.TextColumn("Merchant key", required=True),
+            "category": st.column_config.SelectboxColumn(
+                "Category", options=cat.CATEGORIES, required=True
+            ),
+        },
+    )
+    if st.button("Save tag changes"):
+        rebuilt = {
+            str(row.merchant).strip().upper(): row.category
+            for row in edited.itertuples()
+            if str(row.merchant).strip() and row.category in cat.CATEGORIES
+        }
+        cat.save_categories(rebuilt)
+        st.success(f"Saved {len(rebuilt)} tags.")
+        st.rerun()
+
+
+# --- Theme ---------------------------------------------------------------
+
+def _theme_picker() -> None:
+    """Let the user pick the colour theme; the choice is remembered."""
+
+    def label(name: str) -> str:
+        accent = themes.THEMES[name]["light"][4]
+        return f':color[●]{{foreground="{accent}"}} {name}'
+
+    with st.expander("Colour theme", icon=":material/palette:"):
+        names = list(themes.THEMES)
+        picked = st.radio(
+            "Colour theme",
+            names,
+            index=names.index(themes.saved_theme()),
+            format_func=label,
+            key="theme",
+            label_visibility="collapsed",
         )
-        table = pd.DataFrame(
-            {"merchant": list(mapping), "category": list(mapping.values())}
-        ).sort_values("merchant", ignore_index=True)
-        edited = st.data_editor(
-            table,
-            num_rows="dynamic",
-            width="stretch",
-            key="tag_table",
-            column_config={
-                "merchant": st.column_config.TextColumn("Merchant key", required=True),
-                "category": st.column_config.SelectboxColumn(
-                    "Category", options=cat.CATEGORIES, required=True
-                ),
-            },
-        )
-        if st.button("Save tag changes"):
-            rebuilt = {
-                str(row.merchant).strip().upper(): row.category
-                for row in edited.itertuples()
-                if str(row.merchant).strip() and row.category in cat.CATEGORIES
-            }
-            cat.save_categories(rebuilt)
-            st.success(f"Saved {len(rebuilt)} tags.")
-            st.rerun()
+        st.caption("Light or dark follows your computer. Change it in ⋮ > Settings.")
+    if picked != themes.saved_theme():
+        themes.save_theme(picked)
+        st.rerun()
 
 
 # --- Views ---------------------------------------------------------------
@@ -238,50 +295,66 @@ def _summary(df: pd.DataFrame, anchor: pd.Timestamp, period: str) -> None:
     """Spent / income / net for the selected period only.
 
     The terminal prints week, month *and* year every run — three cheap lines of
-    context. On a page that's clutter: the period is already a deliberate choice
-    in the sidebar, so only that one is shown. Always all accounts, whatever the
-    chart slice below is: cash flow is a fact about the money, not about which
-    account you're looking at.
+    context. On a page that's clutter: the period is already a deliberate choice,
+    so only that one is shown. Always all accounts, whatever the chart slice
+    below is: cash flow is a fact about the money, not about which account you're
+    looking at.
     """
-    start, end, label = cli.period_bounds(anchor, period)
+    start, end, _label = cli.period_bounds(anchor, period)
     part = df[(df["date"] >= start) & (df["date"] <= end)]
     income, spent = cli.flows(part)
     net = income - spent
+    received, refunds = cli.transfers_received(part), cli.refund_total(part)
 
-    st.subheader(label)
-    st.caption(
-        f"{start.strftime('%b %d')} – {end.strftime('%b %d, %Y')} · all accounts · "
-        "card purchases count at swipe time; paying a card off is not spending"
-    )
-    spent_col, income_col, net_col = st.columns(3)
-    spent_col.metric("Spent", f"{'−' if spent < 0 else ''}${abs(spent):,.2f}")
-    income_col.metric("Income", f"${income:,.2f}")
-    net_col.metric("Net", f"{'+' if net >= 0 else '−'}${abs(net):,.2f}")
-    if received := cli.transfers_received(part):
-        income_col.caption(f"includes \\${received:,.2f} in transfers")
-    if refunds := cli.refund_total(part):
-        spent_col.caption(f"after \\${refunds:,.2f} in refunds")
+    tiles = [
+        (
+            "Spent",
+            f"{'−' if spent < 0 else ''}${abs(spent):,.2f}",
+            f"after \\${refunds:,.2f} in refunds" if refunds else "all accounts",
+            "Card purchases count when you swipe. Paying a card off isn't spending.",
+        ),
+        (
+            "Income",
+            f"${income:,.2f}",
+            f"includes \\${received:,.2f} in transfers" if received else "all accounts",
+            None,
+        ),
+        (
+            "Net",
+            f"{'+' if net >= 0 else '−'}${abs(net):,.2f}",
+            "income minus spent",
+            None,
+        ),
+    ]
+    for column, (name, value, note, hint) in zip(st.container(key="totals").columns(3), tiles):
+        with column.container(border=True, key=f"card_{name}", gap="xsmall"):
+            st.metric(name, value, help=hint)
+            st.caption(note)
 
 
 def _upload_hint(df: pd.DataFrame) -> None:
-    """Show which months still need downloading."""
+    """Show which months still need downloading, opened only when some are missing."""
     status = cli.upload_status(df)
     accounts = status["accounts"].values()
-    if any(a["missing"] for a in accounts):
-        show = st.warning
+    missing = any(a["missing"] for a in accounts)
+    if missing:
+        label, icon = "Months missing", ":material/warning:"
     elif any(a["maybe_partial"] for a in accounts):
-        show = st.info
+        label, icon = "Downloads may be incomplete", ":material/info:"
     else:
-        show = st.success
-    show("\n\n".join(cli.upload_messages(status)))
+        label, icon = "Up to date", ":material/check_circle:"
+    with st.expander(label, icon=icon, expanded=missing):
+        for message in cli.upload_messages(status):
+            st.caption(message)
 
 
-def _surface() -> str:
-    """The page's background colour, so the gaps between wedges match it."""
+def _theme_color(name: str) -> str:
+    """A colour from the current theme, for whichever mode the page is in."""
     try:
-        return "#0e1117" if st.context.theme.type == "dark" else "#ffffff"
-    except Exception:  # older Streamlit, or no script context (tests)
-        return "#ffffff"
+        mode = "dark" if st.context.theme.type == "dark" else "light"
+    except Exception:  # no script context (tests)
+        mode = "light"
+    return st.get_option(f"theme.{mode}.{name}") or "#808080"
 
 
 def _chart_frame(totals: pd.Series, label_col: str) -> pd.DataFrame:
@@ -303,50 +376,114 @@ def _donut(frame: pd.DataFrame, label_col: str, label_title: str, colors: list[s
     """An interactive donut: hover a wedge for its dollars and share.
 
     Wedges keep the order the breakdown gave them (biggest first) and are
-    separated by a 2px gap in the page colour, so neighbours stay distinct even
-    when their hues are close.
+    separated by a 2px gap in the card colour, so neighbours stay distinct even
+    when their hues are close. The legend is drawn separately (``_legend``):
+    inside the chart, a long name would shrink one donut and not the other.
     """
-    order = frame[label_col].tolist()
+    frame = frame.assign(name=_display_names(frame[label_col]))
+    radius = "(min(width, height) / 2 - 2)"  # always fits, however narrow the card
     return (
         alt.Chart(frame)
-        .mark_arc(innerRadius=70, outerRadius=130, stroke=_surface(), strokeWidth=2)
+        .mark_arc(
+            outerRadius=alt.ExprRef(radius),
+            innerRadius=alt.ExprRef(f"{radius} * 0.64"),
+            stroke=_theme_color("secondaryBackgroundColor"),
+            strokeWidth=2,
+        )
         .encode(
             theta=alt.Theta("amount:Q", stack=True),
             color=alt.Color(
-                f"{label_col}:N",
-                sort=order,
-                scale=alt.Scale(domain=order, range=colors),
-                legend=alt.Legend(title=label_title, orient="right", labelLimit=180),
+                "name:N",
+                scale=alt.Scale(
+                    domain=frame["name"].tolist(), range=colors
+                ),
+                legend=None,
             ),
             order=alt.Order("amount:Q", sort="descending"),
-            tooltip=_tooltips(label_col, label_title),
+            tooltip=_tooltips("name", label_title),
         )
-        .properties(height=320)
+        .properties(height=320, background="transparent", padding=0)
+        .configure_view(stroke=None)
     )
 
 
-def _bars(frame: pd.DataFrame, label_col: str, label_title: str, colors: list[str]):
-    """A ranked bar chart of the same numbers — easier to compare close values.
+def _legend(labels: pd.Series, colors: list[str]) -> str:
+    """The donut's colour key as HTML. Long names wrap instead of being cut off."""
+    rows = "".join(
+        '<div style="display:flex; gap:8px; align-items:baseline">'
+        f'<span style="flex:none; width:10px; height:10px; border-radius:50%; '
+        f'background:{color}"></span><span>{html.escape(name)}</span></div>'
+        for name, color in zip(_display_names(labels), colors)
+    )
+    return f'<div style="display:grid; gap:3px; font-size:13px; line-height:1.45">{rows}</div>'
 
-    A donut answers "what share of the whole"; two wedges a few percent apart are
-    hard to rank by eye. Each bar is labelled with its amount, so the reading
-    never depends on telling two colours apart.
+
+def _soften(color: str) -> str:
+    """A chart colour mixed with some grey, so it's calmer but still recognisable."""
+    channels = (int(color[i : i + 2], 16) for i in (1, 3, 5))
+    return "#" + "".join(f"{round(0.72 * c + 0.28 * 160):02x}" for c in channels)
+
+
+def _income_colors(sources) -> list[str]:
+    """Income colours, with the first palette colour swapped for the theme's accent."""
+    first = chart.income_colors_hex(["any source"])[0]
+    return [
+        _theme_color("primaryColor") if color == first else _soften(color)
+        for color in chart.income_colors_hex(sources)
+    ]
+
+
+def _display_names(labels: pd.Series) -> pd.Series:
+    """Labels with a capital first letter, leaving the rest as it is."""
+    return labels.str[:1].str.upper() + labels.str[1:]
+
+
+def _bars(frame: pd.DataFrame, label_col: str, label_title: str):
+    """Ranked bars: name, bar, amount, and share of the total down the right edge.
+
+    Every bar is one colour. Length already ranks them and the name is beside
+    each, so a colour per category would add nothing to read.
     """
-    order = frame[label_col].tolist()
+    ink = _theme_color("textColor")
+    frame = frame.assign(name=_display_names(frame[label_col]))
+    frame["share_label"] = [f"{x:.0%}" if x >= 0.005 else "<1%" for x in frame["share"]]
     base = alt.Chart(frame).encode(
-        y=alt.Y(f"{label_col}:N", sort=order, title=None),
-        x=alt.X("amount:Q", title=None, axis=alt.Axis(format="$,.0f", tickCount=4)),
-        tooltip=_tooltips(label_col, label_title),
+        y=alt.Y(
+            "name:N",
+            sort=frame["name"].tolist(),
+            title=None,
+            axis=alt.Axis(
+                domain=False, ticks=False, labelPadding=10, labelLimit=150,
+                labelFontSize=13, labelColor=ink,
+            ),
+        ),
+        tooltip=_tooltips("name", label_title),
     )
-    bars = base.mark_bar(cornerRadiusEnd=4, height=16).encode(
-        color=alt.Color(
-            f"{label_col}:N", scale=alt.Scale(domain=order, range=colors), legend=None
-        )
+    # The longest bar stops short of the right edge, leaving room for its amount
+    # and the share column at any card width.
+    x = alt.X(
+        "amount:Q",
+        axis=None,
+        scale=alt.Scale(
+            domain=[0, frame["amount"].max()],
+            range=[0, alt.ExprRef("max(width - 135, 10)")],
+            nice=False,
+        ),
     )
-    labels = base.mark_text(align="left", dx=6, fontSize=11).encode(
-        text=alt.Text("amount:Q", format="$,.0f")
+    bars = base.mark_bar(
+        cornerRadiusEnd=4, height=14, color=_theme_color("primaryColor")
+    ).encode(x=x)
+    amounts = base.mark_text(align="left", dx=8, fontSize=13, color=ink).encode(
+        x=x, text=alt.Text("amount:Q", format="$,.2f")
     )
-    return (bars + labels).properties(height=max(160, 26 * len(frame)))
+    shares = base.mark_text(align="right", fontSize=12, color=ink, opacity=0.65).encode(
+        x=alt.value("width"), text="share_label:N"
+    )
+    return (
+        (bars + amounts + shares)
+        .properties(height=alt.Step(32), background="transparent")
+        .configure_view(stroke=None)
+    )
 
 
 def _chart_block(
@@ -357,26 +494,22 @@ def _chart_block(
     colors: list[str],
     empty_message: str,
 ) -> None:
-    """One side of the chart row: heading, donut/bars tabs, and the numbers."""
+    """One chart card's contents: heading, total, and the ranked bars."""
+    st.subheader(heading, anchor=False)
     if totals.empty:
-        st.markdown(f"**{heading}**")
-        st.info(empty_message)
+        st.caption(empty_message)
         return
-    st.markdown(f"**{heading}** · ${totals.sum():,.2f}")
+    st.caption(f"\\${totals.sum():,.2f} total")
     frame = _chart_frame(totals, label_col)
+    bars = _bars(frame, label_col, label_title)
+    if not SHOW_DONUT:
+        st.altair_chart(bars, width="stretch")
+        return
     donut_tab, bars_tab = st.tabs(["Donut", "Ranked bars"])
-    donut_tab.altair_chart(_donut(frame, label_col, label_title, colors), width="stretch")
-    bars_tab.altair_chart(_bars(frame, label_col, label_title, colors), width="stretch")
-    st.dataframe(
-        frame.style.format({"amount": "${:,.2f}", "share": "{:.1%}"}),
-        hide_index=True,
-        width="stretch",
-        column_config={
-            label_col: label_title,
-            "amount": "Amount",
-            "share": "Share",
-        },
-    )
+    ring_col, legend_col = donut_tab.columns([3, 2], vertical_alignment="center")
+    ring_col.altair_chart(_donut(frame, label_col, label_title, colors), width="stretch")
+    legend_col.html(_legend(frame[label_col], colors))
+    bars_tab.altair_chart(bars, width="stretch")
 
 
 def _charts(window: pd.DataFrame, slice_label: str, period: str, period_label: str) -> None:
@@ -384,39 +517,43 @@ def _charts(window: pd.DataFrame, slice_label: str, period: str, period_label: s
 
     Both read their numbers from ``chart.spending_breakdown`` /
     ``chart.income_breakdown`` — the same functions behind the PNGs — so the
-    browser and the terminal can't disagree. Categories keep their fixed colours
-    from ``chart.CATEGORY_COLORS``, so a category looks the same here, on the
-    PNGs, and across periods.
+    browser and the terminal can't disagree.
     """
     spending = chart.spending_breakdown(window)
     _income_all, income = chart.income_breakdown(window)
 
-    spending_col, income_col = st.columns(2)
-    with spending_col:
+    # A donut and its legend need more width than bars do.
+    spending_col, income_col = st.columns([1, 1] if SHOW_DONUT else [3, 2])
+    with spending_col.container(border=True, key="card_spending", height="stretch"):
         _chart_block(
             "Spending by category",
             spending,
             "category",
             "Category",
-            [chart.CATEGORY_COLORS_HEX[c] for c in spending.index],
+            [_soften(chart.CATEGORY_COLORS_HEX[c]) for c in spending.index],
             "No spending in this period.",
         )
         if note := chart.over_refunded_note(window):
-            st.caption(note.replace("$", "\\$"))
-    with income_col:
+            st.caption(note.replace("Not in the pie", "Not shown").replace("$", "\\$"))
+    with income_col.container(border=True, key="card_income", height="stretch"):
         _chart_block(
             "Income by source",
             income,
             "source",
             "Source",
-            chart.income_colors_hex(income.index),
+            _income_colors(income.index),
             "No income in this period. (Card credits and refunds aren't income.)",
         )
 
     if spending.empty and income.empty:
         return
     out_dir = CHARTS_DIR / slice_label.lower()
-    if st.button("Save these as PNGs", help=f"Writes the matplotlib versions to {out_dir}/"):
+    if st.button(
+        "Save as images",
+        icon=":material/download:",
+        type="tertiary",
+        help=f"Saves both as pie chart PNGs in {out_dir}/",
+    ):
         out_dir.mkdir(parents=True, exist_ok=True)
         start, end = window["date"].min(), window["date"].max()
         title_slice = "all accounts" if slice_label == "total" else slice_label
@@ -447,7 +584,8 @@ def _transactions_table(window: pd.DataFrame) -> None:
     # Offer every category, not just this period's, so a choice survives
     # switching periods.
     chosen = filter_col.multiselect(
-        "Category", cat.CATEGORIES, key="tx_categories", placeholder="All categories"
+        "Category", cat.CATEGORIES, key="tx_categories", placeholder="All categories",
+        format_func=str.capitalize,
     )
     order = sort_col.selectbox(
         "Sort by",
@@ -465,19 +603,48 @@ def _transactions_table(window: pd.DataFrame) -> None:
     if chosen:
         st.caption(f"Showing {len(rows)} of {len(window)} transactions")
     st.dataframe(
-        rows[["date", "account", "description", "merchant", "category", "amount"]]
-        .style.format({"amount": "${:,.2f}", "date": lambda d: d.date()}),
+        rows[["date", "merchant", "category", "account", "amount", "description"]]
+        .style.format(
+            {
+                "amount": lambda a: f"{'−' if a < 0 else '+'}${abs(a):,.2f}",
+                "date": lambda d: d.strftime("%b %d, %Y"),
+                "category": str.capitalize,
+            }
+        ),
         hide_index=True,
         width="stretch",
+        height=560 if len(rows) > 15 else "content",
+        column_config={
+            "date": st.column_config.Column("Date", width=105),
+            "merchant": "Merchant",
+            "category": "Category",
+            "account": st.column_config.Column("Account", width="small"),
+            "amount": st.column_config.Column("Amount", width="small"),
+            "description": "Bank description",
+        },
     )
 
 
 # --- Page ----------------------------------------------------------------
 
 def render() -> None:
-    directory = st.sidebar.text_input("Statements folder", STATEMENTS_DIR)
-    uploads = st.sidebar.file_uploader(
-        "Add statement CSVs",
+    """Sidebar: statements going in. Main page: what they say."""
+    if themes.apply_theme(themes.saved_theme()):
+        st.rerun()
+    st.html(_STYLE % {"card": _theme_color("secondaryBackgroundColor")})
+
+    # The folder box sits at the bottom of the sidebar, but is needed first.
+    st.sidebar.header("Financial Tracker", anchor=False)
+    uploads_area = st.sidebar.container()
+    status_area = st.sidebar.container()
+    with st.sidebar:
+        _theme_picker()
+    with st.sidebar.expander("Statements folder", icon=":material/folder:"):
+        directory = st.text_input(
+            "Statements folder", STATEMENTS_DIR, label_visibility="collapsed"
+        )
+    uploads = uploads_area.file_uploader(
+        "Add statements",
         type=["csv"],
         accept_multiple_files=True,
         help="Chase, Capital One and Amex exports are recognized by their headers "
@@ -486,10 +653,9 @@ def render() -> None:
     )
     _ingest_sidebar_uploads(uploads, directory)
 
-    st.title("💸 Financial Tracker")
-
     df, n_files = _load(_dir_signature(directory), directory)
     if df.empty:
+        st.title("Financial Tracker", anchor=False)
         st.info(
             f"No transactions yet. Drop your bank and card CSV exports in the sidebar "
             f"(or put them in `{directory}/`) and they'll appear here.\n\n"
@@ -502,55 +668,80 @@ def render() -> None:
     mapping = cat.load_categories()
     keyed = cat.add_merchant_keys(df)
     if _tagging_panel(keyed, mapping):
-        _tag_editor(mapping)
+        with st.expander("Saved tags"):
+            _tag_editor(mapping)
         return
 
     df = cat.apply_categories(keyed, mapping)
     accounts = sorted(df["account"].unique())
-    st.caption(
-        f"{len(df)} transactions from {n_files} file(s) · "
-        f"{', '.join(accounts)} · {df['date'].min().date()} – {df['date'].max().date()}"
+    first, last = df["date"].min(), df["date"].max()
+    with status_area:
+        _upload_hint(df)
+    st.sidebar.caption(
+        f"{len(df)} transactions from {n_files} file{'s' if n_files != 1 else ''}, "
+        f"{first.strftime('%b %d, %Y')} – {last.strftime('%b %d, %Y')}"
     )
 
+    title_col, period_col, date_col = st.container(key="header").columns(
+        [3.6, 2.7, 2.7], vertical_alignment="top"
+    )
+    period = period_col.segmented_control(
+        "Period",
+        list(cli.PERIODS),
+        format_func=lambda p: PERIOD_LABELS[p],
+        default="month",
+        required=True,
+        width="stretch",
+    )
     anchor = pd.Timestamp(
-        st.sidebar.date_input(
-            "View the period containing",
-            value=df["date"].max().date(),
-            min_value=df["date"].min().date(),
+        date_col.date_input(
+            "Containing",
+            value=last.date(),
+            min_value=first.date(),
             help="Defaults to your latest transaction, so you see the current "
             "period so far. Pick an older date to review a past period.",
         )
     )
-    period = st.sidebar.radio(
-        "Period", list(cli.PERIODS), format_func=lambda p: PERIOD_LABELS[p], index=1
-    )
-    slice_label = st.sidebar.selectbox(
-        "Accounts", ["total", *accounts], format_func=lambda s: "All accounts" if s == "total" else s
-    )
+    start, end, period_label = cli.period_bounds(anchor, period)
+    with title_col:
+        st.title(period_label, anchor=False)
+        st.caption(f"{start.strftime('%b %d')} – {end.strftime('%b %d, %Y')}")
 
     _summary(df, anchor, period)
-    _upload_hint(df)
 
-    start, end, period_label = cli.period_bounds(anchor, period)
+    slice_label = st.segmented_control(
+        "Accounts",
+        ["total", *accounts],
+        format_func=lambda s: "All accounts" if s == "total" else s,
+        default="total",
+        required=True,
+        label_visibility="collapsed",
+    )
     window = df[(df["date"] >= start) & (df["date"] <= end)]
     if slice_label != "total":
         window = window[window["account"] == slice_label]
 
-    st.subheader("All accounts" if slice_label == "total" else slice_label)
-    if window.empty:
-        st.info("No transactions in this period for this account.")
-    else:
-        covered_from, covered_to = window["date"].min().date(), window["date"].max().date()
-        if covered_from > start.date() or covered_to < end.date():
-            st.caption(
-                f"Partial period: data covers {covered_from} – {covered_to} "
-                f"of {start.date()} – {end.date()}."
-            )
-        _charts(window, slice_label, period, period_label)
-        with st.expander(f"Transactions ({len(window)})"):
+    breakdown_tab, transactions_tab, tags_tab = st.tabs(
+        ["Breakdown", "Transactions", "Saved tags"]
+    )
+    with breakdown_tab:
+        if window.empty:
+            st.info("No transactions in this period for this account.")
+        else:
+            covered_from, covered_to = window["date"].min(), window["date"].max()
+            if covered_from > start or covered_to < end:
+                st.caption(
+                    f"Partial period: data covers {covered_from.strftime('%b %d')} – "
+                    f"{covered_to.strftime('%b %d, %Y')}."
+                )
+            _charts(window, slice_label, period, period_label)
+    with transactions_tab:
+        if window.empty:
+            st.info("No transactions in this period for this account.")
+        else:
             _transactions_table(window)
-
-    _tag_editor(mapping)
+    with tags_tab:
+        _tag_editor(mapping)
 
 
 # Streamlit runs this file as __main__ on every interaction; the guard keeps the
