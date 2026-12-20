@@ -633,17 +633,9 @@ def render() -> None:
         st.rerun()
     st.html(_STYLE % {"card": _theme_color("secondaryBackgroundColor")})
 
-    # The folder box sits at the bottom of the sidebar, but is needed first.
+    directory = STATEMENTS_DIR
     st.sidebar.header("Financial Tracker", anchor=False)
-    uploads_area = st.sidebar.container()
-    status_area = st.sidebar.container()
-    with st.sidebar:
-        _theme_picker()
-    with st.sidebar.expander("Statements folder", icon=":material/folder:"):
-        directory = st.text_input(
-            "Statements folder", STATEMENTS_DIR, label_visibility="collapsed"
-        )
-    uploads = uploads_area.file_uploader(
+    uploads = st.sidebar.file_uploader(
         "Add statements",
         type=["csv"],
         accept_multiple_files=True,
@@ -651,6 +643,9 @@ def render() -> None:
         "and filed by institution. Overlapping downloads are fine — duplicate "
         "rows are dropped.",
     )
+    status_area = st.sidebar.container()  # filled once the statements are read
+    with st.sidebar:
+        _theme_picker()
     _ingest_sidebar_uploads(uploads, directory)
 
     df, n_files = _load(_dir_signature(directory), directory)
