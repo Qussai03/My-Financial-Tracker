@@ -18,3 +18,7 @@ charts/
 
 # macOS
 .DS_Store
+
+# Claude Code files — local only
+.claude/
+CLAUDE.md
