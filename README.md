@@ -307,8 +307,7 @@ Both front ends share the pieces that are easy to get wrong — the accrual mode
 missing-month count in `main.py`, merchant matching in `categorizer.py` — so the browser and
 the terminal can never disagree about your money.
 
-Run the tests with `./.venv/bin/python -m unittest discover tests`. To run them automatically
-before every push, turn the hook on once: `git config core.hooksPath hooks`.
+Run the tests with `./.venv/bin/python -m unittest discover tests`.
 
 The tests don't cover how the charts look. To check that, run `main.py` against your statements and look at
 the printed summary and the generated charts, and run the app with
