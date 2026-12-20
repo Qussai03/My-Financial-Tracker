@@ -1,4 +1,4 @@
-# Fonts and sizes of the browser app. Its colours are in themes.py.
+# Fonts and sizes of the browser app. Its colours are in src/themes.py.
 
 [client]
 toolbarMode = "viewer"  # hides the Deploy button

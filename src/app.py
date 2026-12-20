@@ -2,7 +2,7 @@
 
 Run it with:
 
-    ./.venv/bin/streamlit run app.py
+    ./.venv/bin/streamlit run src/app.py
 
 It drives the same pipeline as ``main.py`` — loader -> categorizer -> chart — with
 the terminal's interactive tagging prompt replaced by a form, since ``input()``

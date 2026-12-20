@@ -25,7 +25,7 @@ Roughly in dependency order.
 - [x] **Amex support**: header signatures (`Card Member` and friends) plus an `Amex/`
       folder fallback for the minimal export that carries no identifying column;
       purchases sign-flipped at ingestion like Discover.
-- [x] **Local browser GUI** (`app.py`, Streamlit — `streamlit run app.py`): sidebar CSV
+- [x] **Local browser GUI** (`app.py`, Streamlit — `streamlit run src/app.py`): sidebar CSV
       upload filed by institution, week/month/year summary tiles, both charts with
       breakdowns, period/account pickers, click-to-tag panel for new merchants, and a
       *Saved tags* editor. Shares `main.py`'s flow/period/week-count helpers so the
