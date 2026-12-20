@@ -30,12 +30,14 @@ CATEGORIES = [
     "retail",         # big-box / general-merchandise: Target, Walmart, Amazon, IKEA…
     "other",              # income, person-to-person transfers, everything else
     "credit card payment",  # paying off a card from checking (its credit side too)
+    "travel",         # flights, hotels, travel insurance, attractions
+    "transfers",      # money to or from people: Venmo, Zelle, wires
 ]
 
 CATEGORIES_FILE = "categories.json"
 
 # Payment-processor prefixes that sit in front of the real merchant name.
-_PROCESSOR_PREFIX = re.compile(r"^(SQ \*|TST\*\s?|CTLP\*|SP \*?|PY \*|GDP\*)")
+_PROCESSOR_PREFIX = re.compile(r"^(SQ \*|TST\*\s?|CTLP\*|SP \*?|PY \*|GDP[*=]|UEP\*|PAR\*|MED\*|WL \*)")
 
 # Phone numbers: 800-950-1292, 206-9230534, 2063985346.
 _PHONE = re.compile(r"\b\d{3}-?\d{3}-?\d{4}\b")
@@ -65,11 +67,9 @@ def normalize(description: str) -> str:
     """
     s = description.upper()
     s = re.sub(r"\s+", " ", s).strip()
-    # Discover glues this suffix straight onto the state code ("...CITY
-    # STAPPLE PAY ENDING IN 1234..."), so no leading-whitespace requirement.
-    s = re.sub(r"APPLE PAY ENDING IN.*$", "", s)
     s = re.sub(r"\b(PPD|WEB) ID:.*$", "", s)      # ACH trailer
     s = re.sub(r"\s\d{2}/\d{2}.*$", "", s)        # MM/DD date and anything after
+    s = re.sub(r"^APLPAY ", "", s)                 # Amex's Apple Pay marker
     s = _PROCESSOR_PREFIX.sub("", s)               # processor prefix
     s = re.split(r"[#*^]", s)[0]                   # cut at first #, * or ^
     s = _PHONE.sub(" ", s)
@@ -122,6 +122,9 @@ def suggest(key: str, mapping: dict[str, str]) -> tuple[str, str] | None:
     No suggestion when the saved keys under that prefix disagree on category
     ("COSTCO GAS" = gas, "COSTCO WHSE" = groceries): the brand alone doesn't
     say which, and accepting would generalize one of them to the whole brand.
+    Nor when all they share is a place: "SEATTLE MONORAIL" and "SEATTLE CITY
+    LIGHT" are unrelated. A place is recognized by other saved keys ending in it
+    ("ARTHURS SEATTLE"), since banks put the city last.
     """
     best = None
     for saved in mapping:
@@ -129,6 +132,8 @@ def suggest(key: str, mapping: dict[str, str]) -> tuple[str, str] | None:
         if sum(c.isalnum() for c in cp) >= 4 and (best is None or len(cp) > len(best[1])):
             best = (saved, cp)
     if best is not None:
+        if any(saved.endswith(f" {best[1]}") for saved in mapping):
+            return None
         under = {v for k, v in mapping.items()
                  if k.startswith(best[1]) and _at_boundary(k, len(best[1]))}
         if len(under) > 1:
@@ -161,6 +166,99 @@ def save_categories(mapping: dict[str, str], path: str = CATEGORIES_FILE) -> Non
     with Path(path).open("w") as f:
         json.dump(dict(sorted(mapping.items())), f, indent=2)
         f.write("\n")
+
+
+def add_merchant_keys(df: pd.DataFrame) -> pd.DataFrame:
+    """Return a copy of ``df`` with the normalized ``merchant`` key column added."""
+    df = df.copy()
+    df["merchant"] = df["description"].map(normalize)
+    return df
+
+
+def pending_merchants(
+    df: pd.DataFrame, mapping: dict[str, str]
+) -> list[dict[str, object]]:
+    """List the merchants in ``df`` that no saved key covers yet.
+
+    Each entry is ``{key, example, count, suggestion}``, where ``suggestion`` is
+    ``{saved_key, prefix, category}`` when a saved key looks like the same
+    merchant (see ``suggest``) or None. This is the headless half of the tagging
+    step: the CLI feeds it to an input() prompt, the GUI to a form, and neither
+    can tag anything the user didn't choose.
+
+    Recompute it after each tag: accepting a suggestion saves a shared prefix,
+    which can cover other merchants still on the list (that's the point — one
+    answer can retire several rows).
+    """
+    if df.empty:
+        return []
+    keyed = df if "merchant" in df.columns else add_merchant_keys(df)
+    out: list[dict[str, object]] = []
+    for key, group in keyed.groupby("merchant", sort=False):
+        if resolve(key, mapping) is not None:
+            continue
+        match = suggest(key, mapping)
+        out.append(
+            {
+                "key": key,
+                "example": group["description"].iloc[0],
+                "count": len(group),
+                "suggestion": (
+                    {"saved_key": match[0], "prefix": match[1], "category": mapping[match[0]]}
+                    if match
+                    else None
+                ),
+            }
+        )
+    return sorted(out, key=lambda e: (-e["count"], e["key"]))
+
+
+def apply_tag(
+    mapping: dict[str, str],
+    key: str,
+    category: str,
+    merge_prefix: str | None = None,
+) -> dict[str, str]:
+    """Return ``mapping`` with ``key`` tagged ``category``.
+
+    ``merge_prefix`` is the shared prefix from a suggestion the user accepted:
+    it's saved instead of ``key`` (so every merchant under that prefix matches)
+    and now-redundant longer keys are pruned.
+    """
+    if category not in CATEGORIES:
+        raise ValueError(f"Unknown category '{category}'. Expected one of {CATEGORIES}.")
+    out = dict(mapping)
+    if merge_prefix:
+        out[merge_prefix] = category
+        return prune(out)
+    out[key] = category
+    return out
+
+
+def clear_tag(mapping: dict[str, str], merchant: str) -> tuple[dict[str, str], str | None]:
+    """Return (mapping without the key covering ``merchant``, that key or None)."""
+    key = resolve(normalize(merchant), mapping)
+    if key is None:
+        return mapping, None
+    out = dict(mapping)
+    del out[key]
+    return out, key
+
+
+def apply_categories(df: pd.DataFrame, mapping: dict[str, str]) -> pd.DataFrame:
+    """Add ``merchant`` and ``category`` columns, resolving each key to its tag.
+
+    ``category`` is None for a merchant no saved key covers — never a guess.
+    Callers that sum by category must handle (or exclude) those rows: an
+    untagged outflow is real spending that no pie slice would show.
+    """
+    out = df if "merchant" in df.columns else add_merchant_keys(df)
+    out = out.copy()
+    out["category"] = [
+        mapping[k] if (k := resolve(m, mapping)) is not None else None
+        for m in out["merchant"]
+    ]
+    return out
 
 
 def _prompt_for_category(
@@ -196,50 +294,49 @@ def categorize(
     path: str = CATEGORIES_FILE,
     retag: str | None = None,
 ) -> tuple[pd.DataFrame, dict[str, int]]:
-    """Assign a category to every transaction in ``df``.
+    """Assign a category to every transaction in ``df``, prompting on the terminal.
 
-    Adds two columns: ``merchant`` (the normalized key) and ``category``. A
-    merchant is known if a saved key covers it (``resolve``). Otherwise the user
-    is prompted once, with a "looks like X" suggestion when a saved key shares a
-    name prefix; accepting it saves the shared prefix as the key so future
-    variants match. New tags are saved immediately. If ``retag`` is given, the
-    saved key covering it is cleared first so it is asked again.
+    The interactive front end for ``pending_merchants`` / ``apply_tag``: adds the
+    ``merchant`` and ``category`` columns, prompting once per uncovered merchant
+    (with a "looks like X" suggestion where one applies) and saving each answer
+    immediately. If ``retag`` is given, the saved key covering it is cleared
+    first so it is asked again.
 
     Returns (df, stats) where stats counts auto/new tags for the run summary.
     """
     mapping = load_categories(path)
-    df = df.copy()
-    df["merchant"] = df["description"].map(normalize)
+    df = add_merchant_keys(df)
 
     if retag:
-        key = resolve(normalize(retag), mapping)
-        if key is not None:
-            del mapping[key]
+        mapping, cleared = clear_tag(mapping, retag)
+        if cleared is not None:
             save_categories(mapping, path)
-            print(f"Cleared saved category for '{key}' — you'll be asked again.")
+            print(f"Cleared saved category for '{cleared}' — you'll be asked again.")
         else:
             print(f"No saved category for '{normalize(retag)}'.")
 
     stats = {"auto": 0, "new": 0}
+    total = len(df)
 
-    # One example raw description + count per unique merchant, so the prompt is
-    # informative and each merchant is only ever asked about once.
-    for key, group in df.groupby("merchant", sort=False):
-        if resolve(key, mapping) is not None:
-            stats["auto"] += len(group)
-            continue
-        match = suggest(key, mapping)
-        hint = (match[0], match[1], mapping[match[0]]) if match else None
-        example = group["description"].iloc[0]
-        category = _prompt_for_category(key, example, len(group), hint)
+    # Ask about one merchant at a time, re-listing after each answer: accepting a
+    # suggestion can cover merchants that were still pending, retiring several
+    # rows for one keypress.
+    while (todo := pending_merchants(df, mapping)):
+        entry = todo[0]
+        hint = None
+        if entry["suggestion"]:
+            s = entry["suggestion"]
+            hint = (s["saved_key"], s["prefix"], s["category"])
+        category = _prompt_for_category(
+            entry["key"], entry["example"], entry["count"], hint
+        )
+        merge_prefix = None
         if category is None:                 # accepted "same merchant"
-            similar, prefix, category = hint
-            mapping[prefix] = category
-            mapping = prune(mapping)
-        else:
-            mapping[key] = category
+            merge_prefix, category = hint[1], hint[2]
+        mapping = apply_tag(mapping, entry["key"], category, merge_prefix)
         save_categories(mapping, path)  # save immediately so progress is never lost
-        stats["new"] += len(group)
+        stats["new"] += entry["count"]
 
-    df["category"] = df["merchant"].map(lambda k: mapping[resolve(k, mapping)])
+    stats["auto"] = total - stats["new"]
+    df = apply_categories(df, mapping)
     return df, stats

@@ -1,19 +1,38 @@
 # TODO
 
-Roadmap to the end goal: upload transaction CSVs weekly from every institution
-(currently Chase checking + Discover credit card) and get a full breakdown of finances.
+Roadmap to the end goal: upload transaction CSVs monthly from every institution
+(currently Chase checking + Capital One credit card) and get a full breakdown of finances.
 Roughly in dependency order.
 
 ## Up next
 
-- [ ] **Amex credit-card support** — new card; add header detection + sign flip in
-      `loader._detect_format()`. Verify against a real Amex CSV export.
-- [ ] **Local browser GUI (Streamlit)** — upload CSVs, tag new merchants with buttons,
-      interactive charts and summary. Runs on localhost; nothing leaves the machine.
-- [ ] **Usable by other people** — each person runs it on their own machine with their
-      own data; remove owner-specific assumptions, first-run setup, editable categories.
+- [ ] **Check a real card refund** — does it carry the store's name on Capital
+      One? Refund handling assumes it does; no real one has been seen yet.
+- [ ] **Import the catch-up backlog** — August 2026 onward, from Chase,
+      Capital One and Amex.
+- [ ] **User-editable category list** — `CATEGORIES` is still hardcoded in
+      `categorizer.py`, and `chart.CATEGORY_COLORS` is built from it at import, so adding
+      a bucket needs a code edit. Needed for other people to use this without touching
+      Python.
+- [ ] **Drop the per-account chart sets?** — `charts/chase/`, `charts/capital one/` were a
+      debugging aid; the GUI's account selector covers the same need.
 
 ## Done (already works)
+
+- [x] **Amex verified against a real export** (the minimal Date, Description, Amount one).
+- [x] **Capital One replaces Discover**: cards moved over in 2026, old Discover format removed.
+
+- [x] **Amex support**: header signatures (`Card Member` and friends) plus an `Amex/`
+      folder fallback for the minimal export that carries no identifying column;
+      purchases sign-flipped at ingestion like Discover.
+- [x] **Local browser GUI** (`app.py`, Streamlit — `streamlit run app.py`): sidebar CSV
+      upload filed by institution, week/month/year summary tiles, both charts with
+      breakdowns, period/account pickers, click-to-tag panel for new merchants, and a
+      *Saved tags* editor. Shares `main.py`'s flow/period/week-count helpers so the
+      browser and terminal can't disagree.
+- [x] **Headless tagging API**: `pending_merchants` / `apply_tag` / `clear_tag` /
+      `apply_categories` in `categorizer.py`; `categorize()` is now just the terminal
+      front end over them.
 
 - [x] **Generalizing merchant matching**: `normalize()` strips phone numbers / txn ids /
       ACH trailers; saved keys match by whole-word prefix (`IKEA` covers every IKEA

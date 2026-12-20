@@ -1,21 +1,21 @@
 # Financial Tracker
 
-A small terminal tool that turns your bank CSV exports into a picture of where your money
-goes.
+A small local app that turns your bank CSV exports into a picture of where your money goes.
+Use it in your **browser** or straight from the **terminal** — same numbers either way.
 
-Drop your **Chase checking** and **Discover credit card** exports into a folder, run one
+Drop your **Chase checking**, **Capital One** and **Amex** card exports into a folder, run one
 command, and you get:
 
 - a **spending pie chart** — your outflows broken down by category (groceries, rent, gas…)
-- an **income pie chart** — your inflows broken down by source (employer, Zelle, Venmo…)
-- a **terminal summary** — spent / income / net for this week, this month, and this year
+- an **income pie chart** — your inflows broken down by source (employer, transfers…)
+- a **summary** — spent / income / net for this week, this month, and this year
 - a **hint telling you which dates to download next**, so weekly uploads never drift
 
 It never guesses a category. The first time it sees a new merchant it asks you once, then
 remembers your answer forever in `categories.json`.
 
-Everything runs on your own machine. Nothing is uploaded anywhere, and the tool makes no
-network calls at all.
+Everything runs on your own machine. The browser version is served from your own computer
+at `localhost`; nothing is uploaded anywhere, and the tool makes no network calls at all.
 
 ---
 
@@ -47,18 +47,19 @@ cd financial-tracker
 ## 3. One-time setup: create the virtual environment
 
 **This step is required — the program will not run without it.** The tool depends on two
-third-party libraries (pandas and matplotlib), and a virtual environment is a private folder
+third-party libraries (pandas, matplotlib and Streamlit), and a virtual environment is a
+private folder
 that holds them for this project only, so nothing touches your system Python.
 
 Run these two commands from inside the project folder:
 
 ```bash
 python3 -m venv .venv                                    # create the environment
-./.venv/bin/python -m pip install -r requirements.txt    # install pandas + matplotlib into it
+./.venv/bin/python -m pip install -r requirements.txt    # install the libraries into it
 ```
 
 The first command makes a `.venv/` folder; the second fills it. Expect the install to take
-30–60 seconds. You only ever do this once.
+a minute or two. You only ever do this once.
 
 After that you never have to "activate" anything — every command in this README calls
 `./.venv/bin/python`, which *is* the virtual environment's Python. That's also why plain
@@ -80,36 +81,63 @@ fine and encouraged:
 statements/
 ├── Chase/
 │   └── Chase1234_Activity_20260705.CSV
-└── Discover/
-    └── DFS-Search-20260718.csv
+├── Capital One/
+│   └── 2026-12-19_transaction_download.csv
+└── Amex/
+    └── activity.csv
 ```
+
+(Uploading through the browser app does this filing for you — it reads each file's header,
+works out which institution it came from, and puts it in the right folder.)
 
 **Where to get the files:**
 
 - **Chase** — log in → your checking account → *Download account activity* → choose a date
   range → format **CSV**.
-- **Discover** — log in → *Statements* / *Activity* → *Download transactions* → choose a
-  date range → format **CSV** (spreadsheet).
+- **Capital One** — open the card's transactions and download them as **CSV**. Discover cards
+  that have moved to Capital One use this too; the old Discover export isn't supported.
+- **Amex** — log in → *Statements & Activity* → *Download* → **CSV**. Either the plain or the
+  detailed export works. If you pick the minimal one (just Date, Description, Amount), put it
+  in a folder named `Amex/` so the tool knows purchases are positive in that file.
 
 You don't need to rename anything. On the first run the tool renames each file in place to
 a uniform `<Account>_<Monday>_<Sunday>.csv`, so the folder stays readable:
 
 ```
 Chase1234_Activity_20260705.CSV  →  Chase_2026-06-29_2026-07-05.csv
-DFS-Search-20260718.csv          →  Discover_2026-07-06_2026-07-12.csv
+2026-12-19_transaction_download.csv  →  Capital One_2026-10-26_2026-11-15.csv
 ```
 
-Those dates are the **full week** the file covers — always a Monday through a Sunday — not
-the dates of its first and last transaction. If you download Mon–Sun but the week's last
-purchase happened on Thursday, the file is still named through Sunday, because that whole
-week is downloaded. This way the filenames line up exactly with the week ranges the summary
-asks you for, and a glance at the folder tells you which weeks you have.
+Those dates are the Monday before the file's first transaction and the Sunday after its last,
+so a monthly file's name can reach a few days into the months around it. That affects only the
+name, never the numbers.
 
 You also don't need to be careful about date ranges. If two downloads overlap, the
 duplicated transactions are detected and dropped automatically — so when in doubt, download
 a wider range.
 
 ## 5. Run it
+
+Two front ends, same pipeline and same numbers. Pick whichever you prefer.
+
+### In your browser
+
+```bash
+./.venv/bin/streamlit run app.py
+```
+
+Your browser opens on `http://localhost:8501` with the whole thing on one page: a drop zone
+for new CSVs in the sidebar, the week/month/year summary as tiles, both charts, and a panel
+for tagging new merchants with a click. Stop it with `Ctrl+C` in the terminal.
+
+The charts are live, not pictures — hover any slice for its exact dollars and share, and
+switch a chart to **Ranked bars** when the small categories are too thin to read as a donut.
+There's a button to save the PNG versions if you want one to keep or share.
+
+The page is served by your own computer. It is not on the internet, and no one else can
+reach it.
+
+### In the terminal
 
 ```bash
 ./.venv/bin/python main.py
@@ -132,7 +160,7 @@ merchants that are genuinely new.
 When tagging is done you get the summary and the charts:
 
 ```
-Read 9 file(s) (Chase: 6, Discover: 3), 214 transaction(s) after de-duplication.
+Read 9 file(s) (Capital One: 3, Chase: 6), 214 transaction(s) after de-duplication.
 Tagging: 208 auto-categorized from memory, 6 newly tagged.
 
 Summary (as of 2026-07-11):
@@ -140,15 +168,13 @@ Summary (as of 2026-07-11):
   July 2026        Jul 01 – Jul 31, 2026   spent $ x,xxx.xx   income $ x,xxx.xx   net +$xxx.xx
   2026             Jan 01 – Dec 31, 2026   spent $xx,xxx.xx   income $xx,xxx.xx   net +$x,xxx.xx
 
-Catch-up needed: 1 complete week with no data.
-  Week 29, 2026     Mon 2026-07-13  →  Sun 2026-07-19
-
-  Download this exact range:  2026-07-13  →  2026-07-19   (Monday through Sunday, 1 whole week)
-  Not yet: Week 30, 2026 (2026-07-20 – 2026-07-26) is still in progress.
+Capital One: no complete months missing.
+Chase: no complete months missing. July 2026 stops on July 11, so get it again if that download ended early. Suggested download: 2026-07-01 to 2026-07-31.
+August 2026 is still in progress.
 
 --- Charts: Week 28, 2026 (2026-07-06 – 2026-07-12) ---
   Chase: spending -> charts/chase/spending_week.png; income -> charts/chase/income_week.png
-  Discover: spending -> charts/discover/spending_week.png; no income
+  Capital One: spending -> charts/capital one/spending_week.png; no income
   total: spending -> charts/total/spending_week.png; income -> charts/total/income_week.png
 ```
 
@@ -158,7 +184,7 @@ on macOS):
 ```
 charts/
 ├── chase/      # just your checking account
-├── discover/   # just your credit card
+├── capital one/   # just your credit card
 └── total/      # everything combined  ← the one you usually want
 ```
 
@@ -166,6 +192,7 @@ charts/
 
 | Command | What it does |
 | --- | --- |
+| `./.venv/bin/streamlit run app.py` | The browser app: upload CSVs, tag merchants by clicking, browse any period. |
 | `./.venv/bin/python main.py` | The default. Summary plus chart sets for the week, month, and year — compact, one line per chart set. |
 | `./.venv/bin/python main.py --period week` | Only the current week, with a **detailed** printed breakdown of every category and income source. |
 | `./.venv/bin/python main.py --period month` | Same, for the calendar month. |
@@ -187,38 +214,39 @@ A few things worth knowing about the options:
 - **`--retag`** takes the merchant name as the tool displays it (`QFC`, not the full raw
   bank description).
 
-## 7. Weekly routine
+## 7. Monthly routine
 
-1. Run `./.venv/bin/python main.py` and read the **download range** it prints at the end.
-2. Download exactly that range from Chase and Discover.
-3. Drop the files into `statements/` (overlaps are fine).
-4. Run `./.venv/bin/python main.py` again.
-5. Answer any new-merchant prompts, read the summary, look at `charts/total/`.
+1. Run `./.venv/bin/python main.py` and read the **suggested download** after the summary.
+2. Download that range from each of your banks.
+3. Drop the files into `statements/` and run it again.
+4. Answer any new-merchant prompts, read the summary, look at `charts/total/`.
 
-The end of the summary always tells you precisely which dates to grab next, given as whole
-**Monday-to-Sunday weeks** with both endpoints spelled out — paste them straight into the
-bank's date picker. It counts only *complete* weeks that you're actually missing: the week
-your newest transaction falls in is already downloaded, and the week currently in progress
-can't be downloaded yet, so neither is counted. Both are called out separately rather than
-padding the number.
+Months are only a suggestion. A file can cover any range (a few days, a week, a month, several
+years), and files from the same bank can overlap, because duplicates are removed.
 
-When you're caught up it says so and names the in-progress week to grab once Sunday passes.
-If you skip several weeks it lists each missing week individually (up to six, then it
-summarizes by month or year) plus one combined range covering the lot.
+Each bank gets its own line, based on its own newest transaction. The message counts only
+*complete* missing months, never the one in progress. If your newest
+month stops before its last day, the tool can't tell whether the download ended early or you
+simply had no more transactions, so it says where the data stops and includes that month in
+the suggested range.
 
 ## 8. How the numbers are counted
 
 Worth reading once so the totals don't surprise you:
 
 - **Spending counts when you swipe**, not when the card bill is paid. A restaurant charge on
-  your Discover card is money out that day.
+  your Capital One card is money out that day.
 - **Paying off your credit card is not spending.** It's an internal transfer between your own
   accounts, so it's excluded from both the pie and the cash-flow numbers — otherwise every
   purchase would be counted twice.
-- **Income is checking inflows only.** Credits on a credit card are refunds or your own
-  payments, never income.
-- **Income is detected by the sign of the amount**, not by its category — so the income chart
-  and cash-flow totals are correct even for merchants you haven't tagged yet.
+- **Refunds lower your spending**, in the category you tagged the store with, on the day the
+  refund arrives. If a category gets back more than it spent in a period, it's left out of the
+  pie and a note says by how much.
+- **Income is checking inflows only**, not counting debit card refunds. Credits on a credit
+  card are refunds or your own payments, never income.
+- **Transfers** (Venmo, Zelle, wires) you *send* are spending. Ones you *receive* are income, shown
+  as their own "Transfers" source so you can tell them from money you earned. This relies on
+  tagging them `transfers`.
 
 ## 9. Your data stays yours
 
@@ -233,16 +261,24 @@ CSV rather than PDF or Excel.
 
 **"could not find column(s) for ['date', ...]"**
 The CSV isn't in a layout the tool recognizes. It identifies Chase by a `Posting Date`
-header and Discover by a `Trans. Date` header — make sure you exported the plain transaction
-activity, not a formatted statement.
+header, Capital One by `Card No.`, and Amex by `Card Member` — make sure you exported the
+plain transaction activity, not a formatted statement. A file with none of those headers is
+labeled by its folder name, and `Chase/` and `Amex/` folders are understood.
 
 **"No transactions in this period — no charts drawn."**
 Your data doesn't reach into the period being charted. Use `--as-of` with a date your data
 actually covers.
 
 **I picked the wrong category.**
-`./.venv/bin/python main.py --retag "MERCHANT NAME"` and answer again. Or edit
-`categories.json` directly — it's a plain merchant → category map.
+In the browser app, open *Saved tags* at the bottom and edit or delete the row. In the
+terminal, `./.venv/bin/python main.py --retag "MERCHANT NAME"` and answer again. Either way
+you can also edit `categories.json` by hand — it's a plain merchant → category map.
+
+**It keeps asking about the same shop under slightly different names.**
+A saved tag covers every merchant whose name *starts* with its key, so `IKEA` covers
+`IKEA SEATLE REST RENTON`. When a new merchant looks like one you've already tagged, both
+front ends offer to treat them as the same merchant in one keypress, which saves the shared
+prefix for next time. You can also shorten a key yourself in *Saved tags*.
 
 **I want a category that doesn't exist.**
 Add one line to the `CATEGORIES` list in `categorizer.py`. Append it at the end so the
@@ -253,13 +289,22 @@ numbers of the existing options don't shift. Everything already tagged stays val
 ## Project layout
 
 ```
-main.py          # entry point: parses flags, prints the summary, drives the charting
+app.py           # browser front end (Streamlit): upload, tag, summary, charts
+main.py          # terminal front end: flags, printed summary, period/flow helpers
 loader.py        # reads and merges the CSVs, de-dupes, normalizes the amount signs
-categorizer.py   # merchant-name normalization, the category list, the tagging prompt
+categorizer.py   # merchant-name normalization, the category list, tagging
 chart.py         # draws the two donut charts
-requirements.txt # pandas + matplotlib
+requirements.txt # pandas + matplotlib + streamlit
 TODO.md          # roadmap
 ```
 
-There is no test suite. To verify a change, run `main.py` against your statements and look
-at the printed summary and the generated charts.
+Both front ends share the pieces that are easy to get wrong — the accrual model and the
+missing-month count in `main.py`, merchant matching in `categorizer.py` — so the browser and
+the terminal can never disagree about your money.
+
+Run the tests with `./.venv/bin/python -m unittest discover tests`. To run them automatically
+before every push, turn the hook on once: `git config core.hooksPath hooks`.
+
+The tests don't cover how the charts look. To check that, run `main.py` against your statements and look at
+the printed summary and the generated charts, and run the app with
+`./.venv/bin/streamlit run app.py`.

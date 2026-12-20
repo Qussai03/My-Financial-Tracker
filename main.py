@@ -6,7 +6,7 @@ Usage:
     python main.py --period month --as-of 2026-06-15   # a past period (June)
     python main.py --retag "QFC"            # re-tag one merchant
 
-Drop your Chase/Discover CSV exports into the statements/ folder (any filenames;
+Drop your Chase/Capital One/Amex CSV exports into the statements/ folder (any filenames;
 overlapping downloads are fine — duplicates are removed). The app reads them all, asks
 you to categorize any new merchant once, remembers your choices, prints a week/month/year
 summary with next-upload hints, and saves pie charts under charts/.
@@ -21,13 +21,13 @@ from pathlib import Path
 import pandas as pd
 
 from categorizer import CATEGORIES_FILE, categorize
-from chart import build_income_pie, build_pie
+from chart import build_income_pie, build_pie, is_refund, is_transfer_in, over_refunded_note
 from loader import load_transactions
 
 PERIODS = ("week", "month", "year")
 
 
-def _period_bounds(
+def period_bounds(
     anchor: pd.Timestamp, period: str
 ) -> tuple[pd.Timestamp, pd.Timestamp, str]:
     """Calendar bounds of the week/month/year containing ``anchor``, plus a label.
@@ -132,7 +132,7 @@ def main() -> int:
     chart_periods = list(PERIODS) if args.period == "all" else [args.period]
     verbose = args.period != "all"
     for period in chart_periods:
-        start, end, period_label = _period_bounds(anchor, period)
+        start, end, period_label = period_bounds(anchor, period)
         in_window = df[(df["date"] >= start) & (df["date"] <= end)]
         covered = in_window["date"]
         print(f"\n--- Charts: {period_label} ({start.date()} – {end.date()}) ---")
@@ -157,37 +157,51 @@ def main() -> int:
     return 0
 
 
-def _flows(df: pd.DataFrame) -> tuple[float, float]:
-    """Accrual income/spending for a window.
+def flows(df: pd.DataFrame) -> tuple[float, float]:
+    """Accrual (income, spending) for a window.
 
     Spending counts the moment it happens on any account (a card swipe is money
     out right then); paying the card off is an internal transfer, ignored on
-    both sides. Income is checking inflows only — a card's inflows are payment
-    credits or refunds, never income. (A card refund is excluded from both
-    directions — a refund month slightly overstates spending, which keeps
-    spending == the pie total, since the pie is gross too.)
+    both sides. A refund lowers spending in the period it arrives, so "spent" can
+    go negative. Income is checking inflows only, minus debit card refunds.
+
+    Income includes transfers received; ``transfers_received`` gives that part.
     """
     ccp = df["category"] == "credit card payment"
-    income = df.loc[~df["is_outflow"] & ~df["is_card"], "amount"].sum()
-    spent = df.loc[df["is_outflow"] & ~ccp, "amount"].abs().sum()
+    income = df.loc[~df["is_outflow"] & ~df["on_card"], "amount"].sum()
+    spent = -df.loc[(df["is_outflow"] & ~ccp) | is_refund(df), "amount"].sum()
     return income, spent
 
 
+def transfers_received(df: pd.DataFrame) -> float:
+    """Dollars received from people in a window, already part of ``flows``' income."""
+    return df.loc[is_transfer_in(df), "amount"].sum()
+
+
+def refund_total(df: pd.DataFrame) -> float:
+    """Dollars refunded in a window, already subtracted from ``flows``' "spent"."""
+    return df.loc[is_refund(df), "amount"].sum()
+
+
 def _print_summary(df: pd.DataFrame, anchor: pd.Timestamp) -> None:
-    """Print gross spending / income / net for the week, month, and year
+    """Print spending / income / net for the week, month, and year
     containing the anchor date."""
     print(f"\nSummary (as of {anchor.date()}):")
     for period in PERIODS:
-        start, end, label = _period_bounds(anchor, period)
+        start, end, label = period_bounds(anchor, period)
         part = df[(df["date"] >= start) & (df["date"] <= end)]
-        income, spent = _flows(part)
+        income, spent = flows(part)
         net = income - spent
         bounds = f"{start.strftime('%b %d')} – {end.strftime('%b %d, %Y')}"
         print(
             f"  {label:<15} {bounds:<22}  spent ${spent:>10,.2f}   "
             f"income ${income:>10,.2f}   net {'+' if net >= 0 else '-'}${abs(net):,.2f}"
         )
-    year_start, year_end, _ = _period_bounds(anchor, "year")
+        if received := transfers_received(part):
+            print(f"  {'':<15} {'':<22}  (income includes ${received:,.2f} in transfers)")
+        if refunds := refund_total(part):
+            print(f"  {'':<15} {'':<22}  (spent is after ${refunds:,.2f} in refunds)")
+    year_start, year_end, _ = period_bounds(anchor, "year")
     year = df[(df["date"] >= year_start) & (df["date"] <= year_end)]
     card_payments = year.loc[
         year["is_outflow"] & (year["category"] == "credit card payment"), "amount"
@@ -199,75 +213,94 @@ def _print_summary(df: pd.DataFrame, anchor: pd.Timestamp) -> None:
         )
 
 
-def _week_line(start: pd.Timestamp) -> str:
-    """One labeled Monday→Sunday week, formatted for the download hint."""
-    s, e, label = _period_bounds(start, "week")
-    return f"  {label:<16}  Mon {s.date()}  →  Sun {e.date()}"
+def upload_status(df: pd.DataFrame, today: pd.Timestamp | None = None) -> dict:
+    """Work out, bank by bank, which whole calendar months are still missing.
+
+    Each account is judged by its own newest transaction, so an up-to-date bank
+    can't hide a gap in another. Files may cover any date range; months are just
+    the unit suggested for the next download. Only complete months after the
+    newest transaction's month count as missing, never the current one, which
+    hasn't finished.
+
+    The newest transaction's own month is ambiguous: if it stops before the last
+    day, either the download ended early or nothing happened afterwards, and the
+    CSV looks the same. So it isn't counted as missing, but it's returned as
+    ``maybe_partial`` and the suggested range starts there, since downloading it
+    again is harmless (duplicates are removed on load).
+
+    Comparing against today is the one place the app reads the system clock.
+    ``today`` overrides it for testing.
+
+    Returns ``current_label`` and ``accounts``, which maps each account to
+    ``missing`` (a (label, start, end) per month), ``maybe_partial`` ((label,
+    newest date) or None) and ``download`` ((first day, last day) to fetch next,
+    or None when nothing is needed).
+    """
+    today = (pd.Timestamp.today() if today is None else pd.Timestamp(today)).normalize()
+    current_start, _, current_label = period_bounds(today, "month")
+    newest_by_account = df.groupby("account")["date"].max()
+    return {
+        "current_label": current_label,
+        "accounts": {
+            account: _account_status(newest.normalize(), current_start)
+            for account, newest in newest_by_account.items()
+        },
+    }
+
+
+def _account_status(newest: pd.Timestamp, current_start: pd.Timestamp) -> dict:
+    """One account's entry in ``upload_status``."""
+    newest_start, newest_end, newest_label = period_bounds(newest, "month")
+
+    missing = []
+    start = newest_end + pd.Timedelta(days=1)
+    while start < current_start:
+        _, end, label = period_bounds(start, "month")
+        missing.append((label, start, end))
+        start = end + pd.Timedelta(days=1)
+
+    maybe_partial = None
+    if newest < newest_end and newest_start < current_start:
+        maybe_partial = (newest_label, newest)
+
+    download = None
+    if missing or maybe_partial:
+        first = newest_start if maybe_partial else missing[0][1]
+        download = (first, current_start - pd.Timedelta(days=1))
+    return {"missing": missing, "maybe_partial": maybe_partial, "download": download}
+
+
+def upload_messages(status: dict) -> list[str]:
+    """``upload_status`` as one line per bank, shared by the terminal and browser."""
+    lines = []
+    for account, st in status["accounts"].items():
+        parts = []
+        if st["missing"]:
+            names = [label for label, _start, _end in st["missing"]]
+            # Name a few months; summarize a long gap so it can't flood the page.
+            listed = ", ".join(names) if len(names) <= 6 else f"{names[0]} through {names[-1]}"
+            parts.append(f"missing {listed}.")
+        else:
+            parts.append("no complete months missing.")
+        if st["maybe_partial"]:
+            label, newest = st["maybe_partial"]
+            parts.append(
+                f"{label} stops on {newest.strftime('%B')} {newest.day}, so get it "
+                "again if that download ended early."
+            )
+        if st["download"]:
+            first, last = st["download"]
+            parts.append(f"Suggested download: {first.date()} to {last.date()}.")
+        lines.append(f"{account}: {' '.join(parts)}")
+    lines.append(f"{status['current_label']} is still in progress.")
+    return lines
 
 
 def _print_next_uploads(df: pd.DataFrame) -> None:
-    """Tell the user which whole ISO weeks their next CSV downloads should cover.
-
-    Downloads are made a week at a time, so everything here is counted and
-    printed in whole Monday–Sunday weeks, with both endpoints spelled out — the
-    ranges are meant to be copied straight into the bank's date picker.
-
-    Two rules keep the count honest, and both were bugs before:
-
-    * The week containing the newest transaction is **already downloaded**. The
-      old code started from the day *after* that transaction, which lands back
-      inside the same week whenever it wasn't a Sunday — so a week already in
-      hand got billed as missing.
-    * The **current** week is never counted as missing: it hasn't finished, so
-      there is no complete week to download yet. It's mentioned separately.
-
-    What's left between those two is the real backlog. This is the one place the
-    app reads the system clock; charts and accounting stay purely data-driven.
-    Overlapping downloads are always safe — duplicates are removed on load.
-    """
-    today = pd.Timestamp.today().normalize()
-    current_start, current_end, current_label = _period_bounds(today, "week")
-    covered_start, _, _ = _period_bounds(df["date"].max(), "week")
-    first_start = covered_start + pd.Timedelta(days=7)  # first week not yet downloaded
-
-    # Nothing complete is outstanding — the only week left is the live one.
-    if first_start >= current_start:
-        print(f"\nUp to date. Next download — {current_label}:")
-        print(_week_line(current_start))
-        print(f"  Still in progress; download it once Sunday {current_end.date()} has passed.")
-        return
-
-    n_weeks = (current_start - first_start).days // 7
-    last_end = current_start - pd.Timedelta(days=1)  # Sunday before the current week
-
-    plural = "week" if n_weeks == 1 else "weeks"
-    print(f"\nCatch-up needed: {n_weeks} complete {plural} with no data.")
-
-    # Few enough to name individually; long gaps escalate to coarser units so
-    # the hint never floods the terminal.
-    if n_weeks <= 6:
-        for i in range(n_weeks):
-            print(_week_line(first_start + pd.Timedelta(days=7 * i)))
-    else:
-        m_start, _, m_first_label = _period_bounds(first_start, "month")
-        m_last, _, m_last_label = _period_bounds(last_end, "month")
-        n_months = (m_last.year - m_start.year) * 12 + (m_last.month - m_start.month) + 1
-        if n_months <= 12:
-            print(f"  spanning ~{n_months} months — {m_first_label} through {m_last_label}")
-        else:
-            print(
-                f"  spanning {m_last.year - m_start.year + 1} years — "
-                f"{m_start.year} through {m_last.year}"
-            )
-
-    print(
-        f"\n  Download this exact range:  {first_start.date()}  →  {last_end.date()}"
-        f"   (Monday through Sunday, {n_weeks} whole {plural})"
-    )
-    print(
-        f"  Not yet: {current_label} ({current_start.date()} – {current_end.date()}) "
-        f"is still in progress."
-    )
+    """Tell the user which months their next CSV downloads should cover."""
+    print()
+    for line in upload_messages(upload_status(df)):
+        print(line)
 
 
 def _render_chart_set(
@@ -309,10 +342,13 @@ def _render_chart_set(
         slice_label=slice_label,
     )
 
+    note = over_refunded_note(df)
     if not verbose:
         spend_part = f"spending -> {spend_saved}" if spend_saved else "no spending"
         income_part = f"income -> {income_saved}" if income_saved else "no income"
         print(f"  {label}: {spend_part}; {income_part}")
+        if note:
+            print(f"    {note}")
         return
 
     print(f"\n=== {label} ===")
@@ -324,6 +360,8 @@ def _render_chart_set(
             if amt > 0:
                 print(f"  {cat:20} ${amt:,.2f}")
         print(f"Saved spending chart -> {spend_saved}")
+    if note:
+        print(note)
     if income_saved is None:
         print("No income (inflows) in this window — no income chart drawn.")
     else:
